@@ -4,6 +4,9 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::time::Duration;
 
+use rustler::{LocalPid, OwnedEnv};
+
+use crate::messages;
 use crate::track_format::{Container, TrackFormat, WireContainer, audio_config, video_config};
 
 enum Media {
@@ -83,7 +86,24 @@ pub(crate) enum WriteFrameError {
     Write(moq_mux::Error),
 }
 
+fn watch_demand(pid: LocalPid, path: String, demand: moq_net::track::Demand) {
+    crate::runtime().spawn(async move {
+        let mut env = OwnedEnv::new();
+        loop {
+            if demand.used().await.is_err()
+                || messages::send_track_used(&mut env, pid, &path, demand.name()).is_err()
+                || demand.unused().await.is_err()
+                || messages::send_track_unused(&mut env, pid, &path, demand.name()).is_err()
+            {
+                break;
+            }
+        }
+    });
+}
+
 pub(crate) struct Producer {
+    pid: LocalPid,
+    path: String,
     broadcast: moq_net::broadcast::Producer,
     catalog: moq_mux::catalog::Producer,
     tracks: HashMap<String, LiveTrack>,
@@ -94,13 +114,18 @@ impl Producer {
         let mut broadcast = session
             .publish
             .publish(&path, moq_net::origin::Route::default())
-            .map_err(|source| CreateError::Broadcast { path, source })?;
+            .map_err(|source| CreateError::Broadcast {
+                path: path.clone(),
+                source,
+            })?;
 
         let catalog =
             moq_mux::catalog::Producer::new(&mut broadcast, moq_mux::catalog::Config::default())
                 .map_err(CreateError::Catalog)?;
 
         Ok(Self {
+            pid: session.pid,
+            path,
             broadcast,
             catalog,
             tracks: HashMap::new(),
@@ -124,6 +149,7 @@ impl Producer {
             .broadcast
             .create_track(entry.key().as_str(), self.catalog.track_info(priority))
             .map_err(AddTrackError::CreateTrack)?;
+        let demand = track.demand();
 
         let media = match format {
             TrackFormat::Video(format) => {
@@ -146,6 +172,7 @@ impl Producer {
         .map_err(AddTrackError::MediaProducer)?;
 
         entry.insert(LiveTrack { container, media });
+        watch_demand(self.pid, self.path.clone(), demand);
         Ok(())
     }
 

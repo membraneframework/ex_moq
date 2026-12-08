@@ -105,6 +105,14 @@ defmodule ExMoQ.Native do
       Stamped into the track's catalog rendition so consumers pick the matching parser.
     * `latency_ns` - how long the track buffers frames
       before writing them to the wire, in nanoseconds (`0` writes each frame immediately).
+
+  Sends to the `pid` given to `create_session/3`:
+    * `{:moq_track_used, broadcast_path :: String.t(), track()}`
+        when the track gains its first subscriber
+    * `{:moq_track_unused, broadcast_path :: String.t(), track()}`
+        when the track loses its last subscriber
+
+  A starting subscription can send both in turn; the last one received holds.
   """
   @spec add_track(
           broadcast_producer(),

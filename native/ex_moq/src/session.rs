@@ -9,6 +9,7 @@ use crate::{messages, runtime};
 pub(crate) struct Handle {
     pub(crate) publish: origin::Producer,
     pub(crate) subscribe: origin::Consumer,
+    pub(crate) pid: LocalPid,
     abort: AbortHandle,
 }
 
@@ -43,6 +44,7 @@ pub(crate) fn create(url: Url, pid: LocalPid, disable_tls_verify: bool) -> Handl
     Handle {
         publish,
         subscribe: subscribe_consumer,
+        pid,
         abort: task.abort_handle(),
     }
 }

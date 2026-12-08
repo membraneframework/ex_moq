@@ -45,6 +45,8 @@ pub(crate) mod atoms {
         moq_setup_failed,
         moq_disconnected,
         moq_track_error,
+        moq_track_used,
+        moq_track_unused,
 
         // atoms for synchronous error reports
         missing_keyframe,

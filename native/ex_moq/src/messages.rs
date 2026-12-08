@@ -66,6 +66,24 @@ pub(crate) fn send_track_error(
     send(env, pid, (atoms::moq_track_error(), token, reason))
 }
 
+pub(crate) fn send_track_used(
+    env: &mut OwnedEnv,
+    pid: LocalPid,
+    path: &str,
+    track: &str,
+) -> Result<(), PidDead> {
+    send(env, pid, (atoms::moq_track_used(), path, track))
+}
+
+pub(crate) fn send_track_unused(
+    env: &mut OwnedEnv,
+    pid: LocalPid,
+    path: &str,
+    track: &str,
+) -> Result<(), PidDead> {
+    send(env, pid, (atoms::moq_track_unused(), path, track))
+}
+
 fn send(env: &mut OwnedEnv, pid: LocalPid, msg: impl Encoder) -> Result<(), PidDead> {
     env.send_and_clear(&pid, |env| msg.encode(env))
         .map_err(|_| PidDead)

@@ -227,6 +227,40 @@ defmodule ExMoQ.NativeTest do
     :ok = Native.close_session(pub_session)
   end
 
+  test "the session's process is told when a track gains and loses its subscribers", %{
+    broadcast: broadcast,
+    relay: relay
+  } do
+    {:ok, pub_session} = Native.create_session(relay.tcp, self(), false)
+    {:ok, sub_session} = Native.create_session(relay.tcp, self(), false)
+    assert_receive :moq_connected, 10_000
+    assert_receive :moq_connected, 10_000
+
+    {:ok, producer} = Native.create_broadcast_producer(pub_session, broadcast)
+    {:ok, consumer} = Native.create_broadcast_consumer(sub_session, broadcast, self())
+    assert_receive {:moq_broadcast_ready, ^broadcast}, 10_000
+
+    track_format = h264_format()
+    :ok = Native.add_track(producer, @track, track_format, 60, :legacy, 0)
+    await_renditions(broadcast, &(&1 == %{@track => track_format}))
+    assert settled_demand(broadcast) == nil
+
+    token = 1
+    :ok = Native.subscribe_track(consumer, @track, token, %ExMoQ.Subscription{})
+    :ok = Native.send_frame(producer, @track, 0, true, "frame")
+    assert_receive {:moq_frame, ^token, "frame", _timestamp, true}, 10_000
+    assert settled_demand(broadcast) == :moq_track_used
+
+    :ok = Native.unsubscribe_track(consumer, token)
+    assert_receive {:moq_track_unused, ^broadcast, @track}, 10_000
+    assert settled_demand(broadcast, :moq_track_unused) == :moq_track_unused
+
+    :ok = Native.close_broadcast_consumer(consumer)
+    :ok = Native.close_broadcast_producer(producer)
+    :ok = Native.close_session(sub_session)
+    :ok = Native.close_session(pub_session)
+  end
+
   # Receives :moq_catalog snapshots in arrival order until one satisfies
   # `matcher`, returning it. Intermediate snapshots are consumed on the way.
   defp await_renditions(broadcast, matcher) do
@@ -236,6 +270,15 @@ defmodule ExMoQ.NativeTest do
       renditions
     else
       await_renditions(broadcast, matcher)
+    end
+  end
+
+  defp settled_demand(broadcast, last \\ nil) do
+    receive do
+      {demand, ^broadcast, @track} when demand in [:moq_track_used, :moq_track_unused] ->
+        settled_demand(broadcast, demand)
+    after
+      500 -> last
     end
   end
 
