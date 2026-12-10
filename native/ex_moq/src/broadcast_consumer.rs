@@ -2,7 +2,6 @@ mod subscriptions;
 
 use std::collections::HashMap;
 use std::ops::ControlFlow;
-use std::time::Duration;
 
 use rustler::{LocalPid, OwnedEnv};
 
@@ -15,7 +14,7 @@ use tokio::task::AbortHandle;
 use crate::messages::{self, Token};
 use crate::runtime;
 use crate::subscription::Subscription;
-use crate::track_format::{CatalogContainer, WireContainer, default_priority};
+use crate::track_format::{CatalogContainer, WireContainer};
 
 use subscriptions::Subscriptions;
 
@@ -69,6 +68,10 @@ enum Command {
         token: Token,
         params: Subscription,
     },
+    Update {
+        token: Token,
+        params: Subscription,
+    },
     Unsubscribe {
         token: Token,
     },
@@ -99,6 +102,12 @@ impl Handle {
                 token,
                 params,
             })
+            .map_err(|_push_error| Closed)
+    }
+
+    pub(crate) fn update(&self, token: Token, params: Subscription) -> Result<(), Closed> {
+        self.commands
+            .send(Command::Update { token, params })
             .map_err(|_push_error| Closed)
     }
 
@@ -205,19 +214,18 @@ impl Driver {
                 self.subs.unsubscribe(token);
                 ControlFlow::Continue(())
             }
+            Some(Command::Update { token, params }) => {
+                self.subs.update(token, params);
+                ControlFlow::Continue(())
+            }
             Some(Command::Subscribe {
                 track,
                 token,
                 params,
             }) => {
                 let result = self.get_rendition(&track).and_then(|(kind, container)| {
-                    self.subs.subscribe(
-                        token,
-                        self.pid,
-                        track,
-                        container,
-                        resolve_subscription(params, kind),
-                    )
+                    self.subs
+                        .subscribe(token, self.pid, track, kind, container, params)
                 });
 
                 match result.or_else(|e| {
@@ -278,16 +286,6 @@ impl Driver {
 
         Ok((rendition.kind, container))
     }
-}
-
-fn resolve_subscription(
-    params: Subscription,
-    kind: moq_mux::container::Kind,
-) -> moq_net::track::Subscription {
-    moq_net::track::Subscription::default()
-        .with_priority(params.priority.unwrap_or(default_priority(kind)))
-        .with_start(params.group_start.map(moq_net::track::Position::group))
-        .with_max_age(Duration::from_nanos(params.latency_ns))
 }
 
 fn advertised_renditions(catalog: &moq_mux::catalog::hang::Catalog) -> HashMap<String, Rendition> {

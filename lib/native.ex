@@ -209,6 +209,23 @@ defmodule ExMoQ.Native do
     do: :erlang.nif_error(:nif_not_loaded)
 
   @doc """
+  Changes the parameters of the live subscription identified by `token`.
+
+  Applies `priority` and `latency_ns` of `parameters`; a `nil` priority resolves
+  to hang's default for the track's media kind, as in `subscribe_track/4`.
+  `group_start` is ignored: the group range a subscription started with stays.
+
+  The change is applied asynchronously, in order with the other commands of the
+  consumer. An update that directly follows `subscribe_track/4` takes effect as
+  soon as the subscription is established. A `token` without a live subscription
+  is ignored.
+  """
+  @spec update_subscription(broadcast_consumer(), token(), ExMoQ.Subscription.t()) ::
+          :ok | {:error, :consumer_closed}
+  def update_subscription(_broadcast_consumer, _token, _parameters),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc """
   Cancels the subscription identified by `token`.
   No `{:moq_track_finished, ...}` is sent for a cancelled track. Idempotent.
   """

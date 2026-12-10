@@ -168,6 +168,81 @@ defmodule ExMoQ.NativeTest do
     :ok = Native.close_session(pub_session)
   end
 
+  test "update_subscription leaves a live subscription flowing", %{
+    broadcast: broadcast,
+    relay: relay
+  } do
+    {:ok, pub_session} = Native.create_session(relay.tcp, self(), false)
+    {:ok, sub_session} = Native.create_session(relay.tcp, self(), false)
+    assert_receive :moq_connected, 10_000
+    assert_receive :moq_connected, 10_000
+
+    {:ok, producer} = Native.create_broadcast_producer(pub_session, broadcast)
+    {:ok, consumer} = Native.create_broadcast_consumer(sub_session, broadcast, self())
+    assert_receive {:moq_broadcast_ready, ^broadcast}, 10_000
+
+    track_format = h264_format()
+    :ok = Native.add_track(producer, @track, track_format, 60, :legacy, 0)
+    await_renditions(broadcast, &(&1 == %{@track => track_format}))
+
+    token = 1
+    :ok = Native.subscribe_track(consumer, @track, token, %ExMoQ.Subscription{priority: 10})
+
+    # Queued behind the subscribe, so it is applied as soon as the subscription is established.
+    assert :ok =
+             Native.update_subscription(consumer, token, %ExMoQ.Subscription{priority: 200})
+
+    :ok = Native.send_frame(producer, @track, 0, true, "first")
+    assert_receive {:moq_frame, ^token, "first", _timestamp, true}, 10_000
+
+    assert :ok =
+             Native.update_subscription(consumer, token, %ExMoQ.Subscription{
+               priority: nil,
+               latency_ns: 500_000_000
+             })
+
+    # A token without a live subscription is ignored.
+    assert :ok = Native.update_subscription(consumer, 999, %ExMoQ.Subscription{priority: 1})
+
+    for group <- 1..5 do
+      payload = "group #{group}"
+      :ok = Native.send_frame(producer, @track, group * 40_000_000, true, payload)
+      assert_receive {:moq_frame, ^token, ^payload, _timestamp, true}, 10_000
+    end
+
+    refute_receive {:moq_track_error, _token, _reason}, 200
+
+    :ok = Native.remove_track(producer, @track)
+    assert_receive {:moq_track_finished, ^token}, 10_000
+
+    :ok = Native.close_broadcast_consumer(consumer)
+    :ok = Native.close_broadcast_producer(producer)
+    :ok = Native.close_session(sub_session)
+    :ok = Native.close_session(pub_session)
+  end
+
+  test "update_subscription on a closed broadcast consumer reports :consumer_closed", %{
+    broadcast: broadcast,
+    relay: relay
+  } do
+    {:ok, pub_session} = Native.create_session(relay.tcp, self(), false)
+    {:ok, sub_session} = Native.create_session(relay.tcp, self(), false)
+    assert_receive :moq_connected, 10_000
+    assert_receive :moq_connected, 10_000
+
+    {:ok, producer} = Native.create_broadcast_producer(pub_session, broadcast)
+    {:ok, consumer} = Native.create_broadcast_consumer(sub_session, broadcast, self())
+    assert_receive {:moq_broadcast_ready, ^broadcast}, 10_000
+
+    :ok = Native.close_broadcast_consumer(consumer)
+
+    assert await_consumer_closed(consumer, 100) == {:error, :consumer_closed}
+
+    :ok = Native.close_broadcast_producer(producer)
+    :ok = Native.close_session(sub_session)
+    :ok = Native.close_session(pub_session)
+  end
+
   test "a subscription joining late with `group_start: 0` receives all cached groups", %{
     broadcast: broadcast,
     relay: relay
@@ -236,6 +311,21 @@ defmodule ExMoQ.NativeTest do
       renditions
     else
       await_renditions(broadcast, matcher)
+    end
+  end
+
+  # The close command is handled asynchronously, so updates are accepted until
+  # the consumer's task has stopped.
+  defp await_consumer_closed(_consumer, 0), do: :ok
+
+  defp await_consumer_closed(consumer, attempts) do
+    case Native.update_subscription(consumer, 1, %ExMoQ.Subscription{}) do
+      :ok ->
+        Process.sleep(20)
+        await_consumer_closed(consumer, attempts - 1)
+
+      {:error, :consumer_closed} = error ->
+        error
     end
   end
 
