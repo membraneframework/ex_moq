@@ -13,6 +13,9 @@ defmodule ExMoQ.Subscription do
     * `latency_ns` - maps to `max_age`: how old a non-latest group may get
       before it is skipped. `0` skips immediately, so a catch-up join needs a
       budget covering the backlog. Defaults to `0`.
+
+  `priority` and `latency_ns` of a live subscription can be changed with
+  `ExMoQ.Native.update_subscription/3`.
   """
 
   @type t :: %__MODULE__{

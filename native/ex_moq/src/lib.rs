@@ -226,6 +226,20 @@ fn subscribe_track(
 }
 
 #[rustler::nif]
+fn update_subscription(
+    consumer: ResourceArc<BroadcastConsumerResource>,
+    token: Token,
+    params: Subscription,
+) -> NifResult<Atom> {
+    consumer
+        .0
+        .update(token, params)
+        .map_err(|_closed| nif_error!(atoms::consumer_closed()))?;
+
+    Ok(ok())
+}
+
+#[rustler::nif]
 fn unsubscribe_track(consumer: ResourceArc<BroadcastConsumerResource>, token: Token) -> Atom {
     consumer.0.unsubscribe(token);
     ok()
