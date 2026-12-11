@@ -8,6 +8,7 @@ use rustler::{Atom, Binary, LocalPid, NifResult, Resource, ResourceArc};
 
 use url::Url;
 
+mod announce_watch;
 mod broadcast_consumer;
 mod broadcast_producer;
 mod messages;
@@ -45,6 +46,8 @@ pub(crate) mod atoms {
         moq_setup_failed,
         moq_disconnected,
         moq_track_error,
+        moq_announced,
+        moq_unannounced,
 
         // atoms for synchronous error reports
         missing_keyframe,
@@ -82,6 +85,11 @@ struct BroadcastConsumerResource(broadcast_consumer::Handle);
 
 #[rustler::resource_impl]
 impl Resource for BroadcastConsumerResource {}
+
+struct AnnounceWatchResource(announce_watch::Handle);
+
+#[rustler::resource_impl]
+impl Resource for AnnounceWatchResource {}
 
 #[rustler::nif]
 fn create_session(
@@ -234,6 +242,22 @@ fn unsubscribe_track(consumer: ResourceArc<BroadcastConsumerResource>, token: To
 #[rustler::nif]
 fn close_broadcast_consumer(consumer: ResourceArc<BroadcastConsumerResource>) -> Atom {
     consumer.0.close();
+    ok()
+}
+
+#[rustler::nif]
+fn watch_announced(
+    session: ResourceArc<SessionResource>,
+    token: Token,
+    pid: LocalPid,
+) -> (Atom, ResourceArc<AnnounceWatchResource>) {
+    let watch = announce_watch::spawn(&session.0, token, pid);
+    (ok(), ResourceArc::new(AnnounceWatchResource(watch)))
+}
+
+#[rustler::nif]
+fn close_announce_watch(watch: ResourceArc<AnnounceWatchResource>) -> Atom {
+    watch.0.close();
     ok()
 }
 
