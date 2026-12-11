@@ -9,6 +9,7 @@ defmodule ExMoQ.Native do
   @type session :: reference()
   @type broadcast_producer :: reference()
   @type broadcast_consumer :: reference()
+  @type announce_watch :: reference()
 
   @typedoc """
   Name of a track within a broadcast,
@@ -225,4 +226,37 @@ defmodule ExMoQ.Native do
   """
   @spec close_broadcast_consumer(broadcast_consumer()) :: :ok
   def close_broadcast_consumer(_broadcast_consumer), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc """
+  Watches the broadcasts that the relay announces to the session.
+
+  Paths are relative to the path of the session's connect URL.
+  The watch first replays every broadcast that is already announced.
+
+  `token` (see `t:token/0`) tags every message of this watch,
+  so the caller can drop the messages of an older watch.
+
+  Sends to `pid`:
+    * `{:moq_announced, token(), path :: String.t()}`
+        when a broadcast is announced
+    * `{:moq_unannounced, token(), path :: String.t()}`
+        when a broadcast is retracted.
+        When the session drops, every broadcast that it received is retracted,
+        and these messages can arrive before `{:moq_disconnected, reason}`.
+
+  A change of route for a broadcast that stays announced sends nothing.
+  """
+  @spec watch_announced(session(), token(), pid()) :: {:ok, announce_watch()}
+  def watch_announced(_session, _token, _pid), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc """
+  Stops an announce watch. Idempotent.
+
+  Close the watch before the session, so that the session teardown
+  sends no `{:moq_unannounced, ...}` messages.
+  Messages that are already in the mailbox stay there.
+  A watch that is garbage-collected is stopped too.
+  """
+  @spec close_announce_watch(announce_watch()) :: :ok
+  def close_announce_watch(_announce_watch), do: :erlang.nif_error(:nif_not_loaded)
 end
