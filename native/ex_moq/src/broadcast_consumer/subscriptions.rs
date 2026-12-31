@@ -8,9 +8,15 @@ use tokio::task::{AbortHandle, JoinSet};
 use crate::messages::{self, Token};
 use crate::track_format::WireContainer;
 
-use super::TrackError;
+use super::{TrackError, data};
 
 type WireConsumer = moq_mux::container::Consumer<WireContainer>;
+
+/// How the frames of a subscribed track are read.
+pub(super) enum Reader {
+    Media(WireContainer),
+    Data(data::Layout),
+}
 
 pub(super) struct Subscriptions {
     broadcast: moq_net::broadcast::Consumer,
@@ -32,7 +38,7 @@ impl Subscriptions {
         token: Token,
         pid: LocalPid,
         track: String,
-        container: WireContainer,
+        reader: Reader,
         subscription: moq_net::track::Subscription,
     ) -> Result<(), TrackError> {
         let consumer = self
@@ -41,8 +47,15 @@ impl Subscriptions {
             .map_err(TrackError::SubscribeFailed)?;
 
         let handle = self.tasks.spawn(async move {
-            let result = run_subscription(token, pid, consumer, container, subscription);
-            (token, result.await)
+            let result = match reader {
+                Reader::Media(container) => {
+                    run_subscription(token, pid, consumer, container, subscription).await
+                }
+                Reader::Data(layout) => {
+                    data::run_subscription(token, pid, consumer, layout, subscription).await
+                }
+            };
+            (token, result)
         });
 
         if let Some(previous) = self.aborts.insert(token, handle) {

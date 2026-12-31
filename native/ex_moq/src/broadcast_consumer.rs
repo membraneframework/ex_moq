@@ -1,23 +1,25 @@
+mod data;
 mod subscriptions;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::ControlFlow;
 use std::time::Duration;
 
 use rustler::{LocalPid, OwnedEnv};
 
 use hang::moq_net;
-use moq_mux::catalog::Stream as _;
 
 use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
 
+use crate::catalog;
+use crate::data_track::{self, DataEntry};
 use crate::messages::{self, Token};
 use crate::runtime;
 use crate::subscription::Subscription;
 use crate::track_format::{CatalogContainer, WireContainer, default_priority};
 
-use subscriptions::Subscriptions;
+use subscriptions::{Reader, Subscriptions};
 
 #[derive(rustler::NifTaggedEnum)]
 pub(crate) enum CloseReason {
@@ -37,6 +39,12 @@ enum TrackError {
     SubscribeFailed(#[from] moq_net::Error),
     #[error("track read failed: {0}")]
     ReadFailed(moq_mux::Error),
+    #[error("unsupported data track: {0:?}")]
+    Unsupported(data_track::Unsupported),
+    #[error("data stream rolled to a second group")]
+    Rolled,
+    #[error("undecodable data stream: {0}")]
+    Undecodable(String),
     #[error(transparent)]
     Panicked(tokio::task::JoinError),
 }
@@ -140,8 +148,9 @@ struct Driver {
     pid: LocalPid,
     path: String,
     commands: mpsc::UnboundedReceiver<Command>,
-    catalog: moq_mux::catalog::Consumer<()>,
+    catalog: catalog::Consumer,
     renditions: HashMap<String, Rendition>,
+    data: BTreeMap<String, DataEntry>,
     subs: Subscriptions,
 }
 
@@ -157,7 +166,7 @@ impl Driver {
         };
 
         let format = moq_mux::catalog::CatalogFormat::detect(&path).unwrap_or_default();
-        let catalog = match moq_mux::catalog::Consumer::new(&broadcast, format).await {
+        let catalog = match catalog::Consumer::new(&broadcast, format).await {
             Ok(catalog) => catalog,
             Err(e) => return Some(CloseReason::CatalogError(e.to_string())),
         };
@@ -174,6 +183,7 @@ impl Driver {
             commands,
             catalog,
             renditions: HashMap::new(),
+            data: BTreeMap::new(),
             subs: Subscriptions::new(broadcast),
         }
         .run()
@@ -210,15 +220,17 @@ impl Driver {
                 token,
                 params,
             }) => {
-                let result = self.get_rendition(&track).and_then(|(kind, container)| {
-                    self.subs.subscribe(
-                        token,
-                        self.pid,
-                        track,
-                        container,
-                        resolve_subscription(params, kind),
-                    )
-                });
+                let result = self
+                    .get_reader(&track, &params)
+                    .and_then(|(reader, priority)| {
+                        self.subs.subscribe(
+                            token,
+                            self.pid,
+                            track,
+                            reader,
+                            resolve_subscription(params, priority),
+                        )
+                    });
 
                 match result.or_else(|e| {
                     messages::send_track_error(&mut self.env, self.pid, token, e.to_string())
@@ -232,13 +244,15 @@ impl Driver {
 
     fn handle_catalog(
         &mut self,
-        snapshot: Result<Option<moq_mux::catalog::hang::Catalog>, moq_mux::Error>,
+        snapshot: Result<Option<catalog::Snapshot>, moq_mux::Error>,
     ) -> ControlFlow<Option<CloseReason>> {
         let close_reason = match snapshot {
-            Ok(Some(snapshot)) => {
-                self.renditions = advertised_renditions(&snapshot);
+            Ok(Some(catalog::Snapshot { media, data })) => {
+                self.renditions = advertised_renditions(&media);
 
-                match messages::send_catalog(&mut self.env, self.pid, &self.path, &snapshot) {
+                match self.report_data(data).and_then(|()| {
+                    messages::send_catalog(&mut self.env, self.pid, &self.path, &media)
+                }) {
                     Ok(()) => return ControlFlow::Continue(()),
                     Err(messages::PidDead) => return ControlFlow::Break(None),
                 }
@@ -264,28 +278,43 @@ impl Driver {
         }
     }
 
-    fn get_rendition(
-        &self,
-        track: &str,
-    ) -> Result<(moq_mux::container::Kind, WireContainer), TrackError> {
-        let rendition = self
-            .renditions
-            .get(track)
-            .ok_or(TrackError::NotAdvertised)?;
+    /// Reports the data tracks when they change. A broadcast without any reports nothing.
+    fn report_data(&mut self, data: BTreeMap<String, DataEntry>) -> Result<(), messages::PidDead> {
+        if self.data == data {
+            return Ok(());
+        }
+        self.data = data;
+        messages::send_data_catalog(&mut self.env, self.pid, &self.path, &self.data)
+    }
 
-        let container = WireContainer::new(&rendition.container, rendition.kind)
-            .map_err(TrackError::Container)?;
+    fn get_reader(&self, track: &str, params: &Subscription) -> Result<(Reader, u8), TrackError> {
+        if let Some(rendition) = self.renditions.get(track) {
+            let container = WireContainer::new(&rendition.container, rendition.kind)
+                .map_err(TrackError::Container)?;
+            return Ok((Reader::Media(container), default_priority(rendition.kind)));
+        }
 
-        Ok((rendition.kind, container))
+        match self.data.get(track) {
+            None => Err(TrackError::NotAdvertised),
+            Some(DataEntry::Unsupported(reason)) => Err(TrackError::Unsupported(reason.clone())),
+            Some(DataEntry::Supported { format, wire }) => {
+                let layout = data::Layout {
+                    format: format.clone(),
+                    wire: *wire,
+                    max_payload: usize::try_from(params.max_payload).unwrap_or(usize::MAX),
+                };
+                Ok((Reader::Data(layout), data_track::DEFAULT_PRIORITY))
+            }
+        }
     }
 }
 
 fn resolve_subscription(
     params: Subscription,
-    kind: moq_mux::container::Kind,
+    default_priority: u8,
 ) -> moq_net::track::Subscription {
     moq_net::track::Subscription::default()
-        .with_priority(params.priority.unwrap_or(default_priority(kind)))
+        .with_priority(params.priority.unwrap_or(default_priority))
         .with_start(params.group_start.map(moq_net::track::Position::group))
         .with_max_age(Duration::from_nanos(params.latency_ns))
 }

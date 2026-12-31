@@ -1,9 +1,10 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use rustler::{Binary, Encoder, LocalPid, NewBinary, OwnedEnv, Term};
 
 use crate::atoms;
 use crate::broadcast_consumer::CloseReason;
+use crate::data_track::DataEntry;
 use crate::track_format::{AudioTrackFormat, VideoTrackFormat};
 
 pub(crate) struct PidDead;
@@ -30,6 +31,24 @@ pub(crate) fn send_disconnected(
     reason: String,
 ) -> Result<(), PidDead> {
     send(env, pid, (atoms::moq_disconnected(), reason))
+}
+
+pub(crate) fn send_announced(
+    env: &mut OwnedEnv,
+    pid: LocalPid,
+    token: Token,
+    path: &str,
+) -> Result<(), PidDead> {
+    send(env, pid, (atoms::moq_announced(), token, path))
+}
+
+pub(crate) fn send_unannounced(
+    env: &mut OwnedEnv,
+    pid: LocalPid,
+    token: Token,
+    path: &str,
+) -> Result<(), PidDead> {
+    send(env, pid, (atoms::moq_unannounced(), token, path))
 }
 
 pub(crate) fn send_broadcast_ready(
@@ -66,6 +85,30 @@ pub(crate) fn send_track_error(
     send(env, pid, (atoms::moq_track_error(), token, reason))
 }
 
+/// Reports values that were discarded while the subscription stays live.
+pub(crate) fn send_data_dropped(
+    env: &mut OwnedEnv,
+    pid: LocalPid,
+    token: Token,
+    reason: String,
+) -> Result<(), PidDead> {
+    send(env, pid, (atoms::moq_data_dropped(), token, reason))
+}
+
+pub(crate) fn send_data_catalog(
+    env: &mut OwnedEnv,
+    pid: LocalPid,
+    path: &str,
+    data: &BTreeMap<String, DataEntry>,
+) -> Result<(), PidDead> {
+    let entries: HashMap<&str, &DataEntry> = data
+        .iter()
+        .map(|(name, entry)| (name.as_str(), entry))
+        .collect();
+
+    send(env, pid, (atoms::moq_data_catalog(), path, entries))
+}
+
 fn send(env: &mut OwnedEnv, pid: LocalPid, msg: impl Encoder) -> Result<(), PidDead> {
     env.send_and_clear(&pid, |env| msg.encode(env))
         .map_err(|_| PidDead)
@@ -93,6 +136,30 @@ pub(crate) fn send_frame(
             Binary::from(payload_binary),
             timestamp.as_nanos() as u64,
             keyframe,
+        )
+            .encode(env)
+    })
+    .map_err(|_| PidDead)
+}
+
+/// Sends one decoded value of a data track. The time is `None` when the source wrote none.
+pub(crate) fn send_value(
+    env: &mut OwnedEnv,
+    pid: LocalPid,
+    token: Token,
+    value: &[u8],
+    timestamp_ns: Option<u64>,
+) -> Result<(), PidDead> {
+    env.send_and_clear(&pid, |env| {
+        let mut payload = NewBinary::new(env, value.len());
+        payload.as_mut_slice().copy_from_slice(value);
+
+        (
+            atoms::moq_frame(),
+            token,
+            Binary::from(payload),
+            timestamp_ns,
+            true,
         )
             .encode(env)
     })
